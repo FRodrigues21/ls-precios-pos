@@ -9,6 +9,7 @@ import {
   loadLocalOrders,
   queueMenuUpsertLocally,
   queueOrderLocally,
+  queueRestoreOrderLocally,
   queueVoidOrderLocally,
   syncWithServer,
 } from './lib/store';
@@ -22,6 +23,7 @@ type Tab = 'pos' | 'stats' | 'menu';
 export function App() {
   const [authed, setAuthed] = useState<boolean>(() => Boolean(getToken()));
   const [tab, setTab] = useState<Tab>('pos');
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [menu, setMenu] = useState<MenuItem[]>(() => loadLocalMenu());
   const [orders, setOrders] = useState<Order[]>(() => loadLocalOrders());
   const [pendingCount, setPendingCount] = useState<number>(() => getPendingCounts());
@@ -91,16 +93,30 @@ export function App() {
   }, [authed, runSync]);
 
   function handleCompleteOrder(order: Order) {
+    const wasEditing = Boolean(editingOrder);
     const { orders: nextOrders, pendingCount: nextPending } = queueOrderLocally(order);
     setOrders(nextOrders);
     setPendingCount(nextPending);
+    setEditingOrder(null);
 
     if (navigator.onLine) {
-      showToast('Venda registada!');
+      showToast(wasEditing ? 'Pedido atualizado!' : 'Venda registada!');
       runSync(true);
     } else {
-      showToast('Guardado offline (sincroniza quando houver net)');
+      showToast(
+        wasEditing
+          ? 'Alteração guardada offline (sincroniza quando houver net)'
+          : 'Guardado offline (sincroniza quando houver net)'
+      );
     }
+    if (wasEditing) {
+      setTab('stats');
+    }
+  }
+
+  function handleStartEditOrder(order: Order) {
+    setEditingOrder(order);
+    setTab('pos');
   }
 
   function handleVoidOrder(orderId: string) {
@@ -108,6 +124,14 @@ export function App() {
     setOrders(nextOrders);
     setPendingCount(nextPending);
     showToast('Pedido anulado');
+    if (navigator.onLine) runSync(true);
+  }
+
+  function handleRestoreOrder(orderId: string) {
+    const { orders: nextOrders, pendingCount: nextPending } = queueRestoreOrderLocally(orderId);
+    setOrders(nextOrders);
+    setPendingCount(nextPending);
+    showToast('Pedido recuperado!');
     if (navigator.onLine) runSync(true);
   }
 
@@ -192,8 +216,25 @@ export function App() {
 
       {/* Main Content */}
       <main className="flex-1 min-h-0">
-        {tab === 'pos' && <PosScreen menu={menu} onCompleteOrder={handleCompleteOrder} />}
-        {tab === 'stats' && <StatsScreen orders={orders} onVoidOrder={handleVoidOrder} />}
+        {tab === 'pos' && (
+          <PosScreen
+            menu={menu}
+            editingOrder={editingOrder}
+            onCancelEdit={() => {
+              setEditingOrder(null);
+              setTab('stats');
+            }}
+            onCompleteOrder={handleCompleteOrder}
+          />
+        )}
+        {tab === 'stats' && (
+          <StatsScreen
+            orders={orders}
+            onEditOrder={handleStartEditOrder}
+            onVoidOrder={handleVoidOrder}
+            onRestoreOrder={handleRestoreOrder}
+          />
+        )}
         {tab === 'menu' && <MenuScreen menu={menu} onSaveItem={handleSaveMenuItem} />}
       </main>
 

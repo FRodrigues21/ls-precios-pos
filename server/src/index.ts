@@ -142,10 +142,17 @@ app.patch('/api/orders/:id/void', (c) => {
   return c.json({ ok: true, orders: listOrders() });
 });
 
+app.patch('/api/orders/:id/restore', (c) => {
+  const id = c.req.param('id');
+  db.prepare('UPDATE orders SET voided = 0 WHERE id = ?').run(id);
+  return c.json({ ok: true, orders: listOrders() });
+});
+
 app.post('/api/sync', async (c) => {
   type SyncBody = {
     orders?: OrderPayload[];
     voidOrderIds?: string[];
+    restoreOrderIds?: string[];
     menuUpserts?: Array<{
       id: string;
       name: string;
@@ -203,13 +210,19 @@ app.post('/api/sync', async (c) => {
     }
   }
 
-  // 2. Insert offline orders idempotently
+  // 2. Upsert offline orders idempotently (supports both new orders and edits)
   if (Array.isArray(body.orders) && body.orders.length > 0) {
     const checkOrder = db.prepare('SELECT id FROM orders WHERE id = ?');
     const insertOrder = db.prepare(
       `INSERT INTO orders (id, total, total_cost, amount_received, change_given, created_at, voided, synced_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     );
+    const updateOrder = db.prepare(
+      `UPDATE orders
+       SET total = ?, total_cost = ?, amount_received = ?, change_given = ?, voided = ?, synced_at = ?
+       WHERE id = ?`
+    );
+    const deleteItems = db.prepare('DELETE FROM order_items WHERE order_id = ?');
     const insertItem = db.prepare(
       `INSERT INTO order_items (order_id, menu_item_id, item_name, unit_price, unit_cost, quantity)
        VALUES (?, ?, ?, ?, ?, ?)`
@@ -229,26 +242,43 @@ app.post('/api/sync', async (c) => {
           order.voided ? 1 : 0,
           now
         );
-        for (const item of order.items) {
-          insertItem.run(
-            order.id,
-            item.menuItemId,
-            item.itemName,
-            Number(item.unitPrice) || 0,
-            Number(item.unitCost) || 0,
-            Number(item.quantity) || 1
-          );
-        }
+      } else {
+        updateOrder.run(
+          Number(order.total) || 0,
+          Number(order.totalCost) || 0,
+          order.amountReceived ?? null,
+          order.changeGiven ?? null,
+          order.voided ? 1 : 0,
+          now,
+          order.id
+        );
+        deleteItems.run(order.id);
+      }
+      for (const item of order.items) {
+        insertItem.run(
+          order.id,
+          item.menuItemId,
+          item.itemName,
+          Number(item.unitPrice) || 0,
+          Number(item.unitCost) || 0,
+          Number(item.quantity) || 1
+        );
       }
       syncedOrderIds.push(order.id);
     }
   }
 
-  // 3. Apply any offline voids
+  // 3. Apply any offline voids & restores
   if (Array.isArray(body.voidOrderIds)) {
     const voidStmt = db.prepare('UPDATE orders SET voided = 1 WHERE id = ?');
     for (const id of body.voidOrderIds) {
       voidStmt.run(id);
+    }
+  }
+  if (Array.isArray(body.restoreOrderIds)) {
+    const restoreStmt = db.prepare('UPDATE orders SET voided = 0 WHERE id = ?');
+    for (const id of body.restoreOrderIds) {
+      restoreStmt.run(id);
     }
   }
 

@@ -1,18 +1,36 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Minus, Trash2, X, Check } from 'lucide-react';
 import type { Category, MenuItem, Order, OrderItem } from '../types';
-import { formatEuro } from '../lib/format';
+import { formatEuro, formatTime } from '../lib/format';
 
 interface PosScreenProps {
   menu: MenuItem[];
+  editingOrder: Order | null;
+  onCancelEdit: () => void;
   onCompleteOrder: (order: Order) => void;
 }
 
-export function PosScreen({ menu, onCompleteOrder }: PosScreenProps) {
+export function PosScreen({
+  menu,
+  editingOrder,
+  onCancelEdit,
+  onCompleteOrder,
+}: PosScreenProps) {
   const [category, setCategory] = useState<Category>('quemidas');
   const [cart, setCart] = useState<Record<string, number>>({});
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [receivedRaw, setReceivedRaw] = useState('');
+
+  useEffect(() => {
+    if (!editingOrder) return;
+    const nextCart: Record<string, number> = {};
+    for (const item of editingOrder.items) {
+      nextCart[item.menuItemId] = (nextCart[item.menuItemId] || 0) + item.quantity;
+    }
+    setCart(nextCart);
+    setReceivedRaw(editingOrder.amountReceived !== null ? String(editingOrder.amountReceived) : '');
+    setCheckoutOpen(false);
+  }, [editingOrder]);
 
   const activeMenu = useMemo(() => menu.filter((m) => m.active), [menu]);
   const quemidasCount = useMemo(
@@ -91,9 +109,10 @@ export function PosScreen({ menu, onCompleteOrder }: PosScreenProps) {
 
     const order: Order = {
       id:
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        editingOrder?.id ||
+        (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
-          : `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          : `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
       total: Number(totalAmount.toFixed(2)),
       totalCost: Number(totalCost.toFixed(2)),
       amountReceived: validReceived !== null ? Number(validReceived.toFixed(2)) : null,
@@ -101,7 +120,7 @@ export function PosScreen({ menu, onCompleteOrder }: PosScreenProps) {
         changeDiff !== null && changeDiff >= -0.001
           ? Number(Math.max(0, changeDiff).toFixed(2))
           : null,
-      createdAt: new Date().toISOString(),
+      createdAt: editingOrder?.createdAt || new Date().toISOString(),
       voided: false,
       synced: false,
       items,
@@ -115,6 +134,25 @@ export function PosScreen({ menu, onCompleteOrder }: PosScreenProps) {
 
   return (
     <div className="flex flex-col h-full">
+      {editingOrder && (
+        <div className="shrink-0 bg-amber-500/15 border-b border-amber-500/30 px-3.5 py-2 flex items-center justify-between gap-2">
+          <span className="text-xs font-bold text-amber-300">
+            A editar pedido das {formatTime(editingOrder.createdAt)}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setCart({});
+              setReceivedRaw('');
+              onCancelEdit();
+            }}
+            className="text-xs font-bold text-zinc-300 hover:text-white bg-zinc-900/80 border border-zinc-700 px-2.5 py-1 rounded-lg cursor-pointer"
+          >
+            Cancelar
+          </button>
+        </div>
+      )}
+
       {/* Category Selector */}
       <div className="px-3.5 pt-3 pb-2 flex gap-2 shrink-0">
         <button
@@ -227,13 +265,15 @@ export function PosScreen({ menu, onCompleteOrder }: PosScreenProps) {
           <button
             type="button"
             onClick={() => {
-              setReceivedRaw('');
+              if (!editingOrder) setReceivedRaw('');
               setCheckoutOpen(true);
             }}
             disabled={totalCount === 0}
             className="flex-1 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] disabled:opacity-40 text-zinc-950 font-black text-base transition cursor-pointer"
           >
-            Cobrar {totalCount > 0 ? `· ${formatEuro(totalAmount)}` : ''}
+            {editingOrder
+              ? `Guardar Alterações · ${formatEuro(totalAmount)}`
+              : `Cobrar ${totalCount > 0 ? `· ${formatEuro(totalAmount)}` : ''}`}
           </button>
         </div>
       </div>
@@ -249,7 +289,9 @@ export function PosScreen({ menu, onCompleteOrder }: PosScreenProps) {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-black text-white">Finalizar Pedido</h2>
+              <h2 className="text-lg font-black text-white">
+                {editingOrder ? 'Guardar Pedido Editado' : 'Finalizar Pedido'}
+              </h2>
               <button
                 type="button"
                 onClick={() => setCheckoutOpen(false)}
@@ -353,7 +395,7 @@ export function PosScreen({ menu, onCompleteOrder }: PosScreenProps) {
               className="w-full py-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-zinc-950 font-black text-base flex items-center justify-center gap-2 transition cursor-pointer"
             >
               <Check className="w-5 h-5 stroke-[3]" />
-              Confirmar Venda
+              {editingOrder ? 'Guardar Alterações' : 'Confirmar Venda'}
             </button>
           </div>
         </div>

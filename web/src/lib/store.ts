@@ -8,6 +8,7 @@ const KEYS = {
   ORDERS: 'lsp_orders_v1',
   PENDING_ORDERS: 'lsp_pending_orders_v1',
   PENDING_VOIDS: 'lsp_pending_voids_v1',
+  PENDING_RESTORES: 'lsp_pending_restores_v1',
   PENDING_MENU: 'lsp_pending_menu_v1',
   LAST_SYNC: 'lsp_last_sync_v1',
 };
@@ -113,8 +114,9 @@ export function saveLocalOrders(orders: Order[]): void {
 export function getPendingCounts(): number {
   const pOrders = readJson<Order[]>(KEYS.PENDING_ORDERS, []);
   const pVoids = readJson<string[]>(KEYS.PENDING_VOIDS, []);
+  const pRestores = readJson<string[]>(KEYS.PENDING_RESTORES, []);
   const pMenu = readJson<MenuItem[]>(KEYS.PENDING_MENU, []);
-  return pOrders.length + pVoids.length + pMenu.length;
+  return pOrders.length + pVoids.length + pRestores.length + pMenu.length;
 }
 
 export function getLastSyncTime(): string | null {
@@ -123,10 +125,13 @@ export function getLastSyncTime(): string | null {
 
 export function queueOrderLocally(order: Order): { orders: Order[]; pendingCount: number } {
   const localOrders = loadLocalOrders();
-  const nextOrders = [{ ...order, synced: false }, ...localOrders];
+  const exists = localOrders.some((o) => o.id === order.id);
+  const nextOrders = exists
+    ? localOrders.map((o) => (o.id === order.id ? { ...order, synced: false } : o))
+    : [{ ...order, synced: false }, ...localOrders];
   saveLocalOrders(nextOrders);
 
-  const pending = readJson<Order[]>(KEYS.PENDING_ORDERS, []);
+  const pending = readJson<Order[]>(KEYS.PENDING_ORDERS, []).filter((o) => o.id !== order.id);
   writeJson(KEYS.PENDING_ORDERS, [...pending, order]);
 
   return { orders: nextOrders, pendingCount: getPendingCounts() };
@@ -138,9 +143,31 @@ export function queueVoidOrderLocally(orderId: string): { orders: Order[]; pendi
   );
   saveLocalOrders(localOrders);
 
+  const pendingRestores = readJson<string[]>(KEYS.PENDING_RESTORES, []).filter(
+    (id) => id !== orderId
+  );
+  writeJson(KEYS.PENDING_RESTORES, pendingRestores);
+
   const pendingVoids = readJson<string[]>(KEYS.PENDING_VOIDS, []);
   if (!pendingVoids.includes(orderId)) {
     writeJson(KEYS.PENDING_VOIDS, [...pendingVoids, orderId]);
+  }
+
+  return { orders: localOrders, pendingCount: getPendingCounts() };
+}
+
+export function queueRestoreOrderLocally(orderId: string): { orders: Order[]; pendingCount: number } {
+  const localOrders = loadLocalOrders().map((o) =>
+    o.id === orderId ? { ...o, voided: false } : o
+  );
+  saveLocalOrders(localOrders);
+
+  const pendingVoids = readJson<string[]>(KEYS.PENDING_VOIDS, []).filter((id) => id !== orderId);
+  writeJson(KEYS.PENDING_VOIDS, pendingVoids);
+
+  const pendingRestores = readJson<string[]>(KEYS.PENDING_RESTORES, []);
+  if (!pendingRestores.includes(orderId)) {
+    writeJson(KEYS.PENDING_RESTORES, [...pendingRestores, orderId]);
   }
 
   return { orders: localOrders, pendingCount: getPendingCounts() };
@@ -176,6 +203,7 @@ export async function syncWithServer(): Promise<{
 
   const pendingOrders = readJson<Order[]>(KEYS.PENDING_ORDERS, []);
   const pendingVoids = readJson<string[]>(KEYS.PENDING_VOIDS, []);
+  const pendingRestores = readJson<string[]>(KEYS.PENDING_RESTORES, []);
   const pendingMenu = readJson<MenuItem[]>(KEYS.PENDING_MENU, []);
 
   try {
@@ -188,6 +216,7 @@ export async function syncWithServer(): Promise<{
       body: JSON.stringify({
         orders: pendingOrders,
         voidOrderIds: pendingVoids,
+        restoreOrderIds: pendingRestores,
         menuUpserts: pendingMenu,
       }),
     });
@@ -219,6 +248,12 @@ export async function syncWithServer(): Promise<{
       (id) => !syncedVoidSet.has(id)
     );
     writeJson(KEYS.PENDING_VOIDS, remainingVoids);
+
+    const syncedRestoreSet = new Set(pendingRestores);
+    const remainingRestores = readJson<string[]>(KEYS.PENDING_RESTORES, []).filter(
+      (id) => !syncedRestoreSet.has(id)
+    );
+    writeJson(KEYS.PENDING_RESTORES, remainingRestores);
 
     const syncedMenuIds = new Set(pendingMenu.map((m) => `${m.id}::${m.updatedAt}`));
     const remainingMenu = readJson<MenuItem[]>(KEYS.PENDING_MENU, []).filter(
